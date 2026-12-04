@@ -1,6 +1,6 @@
 # OpenHear-Link
 
-A physical BLE remote control for GN hearing aids, built for ESP32 (maybe more in the future): two sliders/variable resistors for the
+A physical BLE remote control for GN hearing aids, built for ESP32 (maybe more microcontrollers in the future): two sliders/variable resistors for the
 volume of each ear, buttons for the programs, an RGB LED that shows the active program.
 No smartphone and no app needed.
 
