@@ -101,11 +101,15 @@ This is an independent hobby project. It is not affiliated with, endorsed by or 
 GN Hearing A/S. ReSound and the other brand names are trademarks of their owners and are used only
 to say which hearing aids this works with.
 
+"GN" and the `gn_` prefix in file, function and variable names refer to GN Hearing's communication protocol, which this project uses for interoperability; the protocol was not created by this project, and their use does not imply any affiliation with or endorsement by GN Hearing.
+
 Hearing aids are medical devices. This software is provided as is, without any warranty; use it at
 your own risk. It only changes the settings a user can already change with the official remote or
 app (volume and program), never the fitting made by the hearing care professional. If anything
 sounds wrong, stop using it and ask your audiologist.
 
+This project implements the over-the-air Bluetooth Low Energy control interface strictly for personal accessibility and interoperability purposes (as permitted under EU Directive 2009/24/EC and equivalent interoperability provisions); it communicates solely over standard BLE GATT characteristics, does not extract, modify, or redistribute proprietary firmware, and does not alter the hearing aids' persistent memory.
+
 If a rights holder has a concern about this repository, please open an issue and it will be addressed promptly.
 
-Ai generated project and description, use it with your own risk. Not tested yet, updates will come.
+Ai generated project and description, use it at your own risk. Not tested yet, updates will come.
