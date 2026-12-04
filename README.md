@@ -95,6 +95,8 @@ of its code. See `NOTICE.md`.
 
 GNU GPL v3, see `LICENSE`. The parts ported from i-hear-you also keep its MIT notice (`NOTICE.md`).
 
+ESP32 and ESP-IDF are trademarks or registered trademarks of Espressif Systems (Shanghai) Co., Ltd. This project builds upon the [Espressif IoT Development Framework (ESP-IDF)](https://github.com/espressif/esp-idf), which is licensed under the Apache License 2.0.
+
 ## Disclaimer
 
 This is an independent hobby project. It is not affiliated with, endorsed by or supported by
