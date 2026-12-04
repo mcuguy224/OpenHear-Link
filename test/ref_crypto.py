@@ -1,0 +1,207 @@
+"""Line-by-line Python reference of i-hear-you's Crypto.kt.
+
+Used only on the PC to produce test vectors for the C port (gn_crypto.c).
+Every function mirrors the Kotlin function of the same name.
+"""
+import hashlib
+import os
+import sys
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+from cryptography.hazmat.primitives.asymmetric import ec
+
+BASE_V1 = bytes.fromhex("D5E8E50C3E8B64858626EA43F7247AE6D6653DDB3E88D557C1898AE52DF66893")
+BASE_V2 = bytes.fromhex("5468A98AFF90D955C48B7F1F98170F53E951C6E17E55A2D05BD18B7E41562F64")
+
+
+def sha256(*parts):
+    h = hashlib.sha256()
+    for p in parts:
+        h.update(p)
+    return h.digest()
+
+
+def aes_block(key, block):
+    e = Cipher(algorithms.AES(bytes(key)), modes.ECB()).encryptor()
+    return e.update(bytes(block)) + e.finalize()
+
+
+def increment(counter):  # counter: bytearray(16), mutated
+    for i in range(15, 11, -1):
+        counter[i] = (counter[i] + 1) & 0xFF
+        if counter[i] != 0:
+            return
+    raise OverflowError("AES counter overflow")
+
+
+def ctr_xor(data, key, counter):
+    out = bytearray(len(data))
+    i = 0
+    while i < len(data):
+        ks = aes_block(key, counter)
+        increment(counter)
+        for j in range(min(16, len(data) - i)):
+            out[i + j] = data[i + j] ^ ks[j]
+        i += 16
+    return bytes(out)
+
+
+def mac(data, key, counter):
+    b0 = bytearray(16)
+    b0[0] = 9
+    b0[1:5] = counter[12:16]
+    b0[5:14] = b"AppLayer-"
+    b0[14] = (len(data) >> 8) & 0xFF
+    b0[15] = len(data) & 0xFF
+    x = aes_block(key, b0)
+    i = 0
+    while i < len(data):
+        blk = bytearray(16)
+        chunk = data[i:i + 16]
+        blk[:len(chunk)] = chunk
+        x = aes_block(key, bytes(a ^ b for a, b in zip(blk, x)))
+        i += 16
+    return x[:4]
+
+
+class Encoder:
+    def __init__(self, mic):
+        self.mic = mic
+
+    def set_keys(self, decrypt_key, encrypt_key):
+        self.ek = bytes(encrypt_key[:16])
+        self.ectr = bytearray(encrypt_key[16:32])
+        self.dk = bytes(decrypt_key[:16])
+        self.dctr = bytearray(decrypt_key[16:32])
+        for c in (self.ectr, self.dctr):
+            c[12:16] = b"\x00\x00\x00\x01"
+
+    def encrypt(self, plain):
+        if not self.mic:
+            return ctr_xor(plain, self.ek, self.ectr)
+        m = mac(plain, self.ek, self.ectr)
+        ks = aes_block(self.ek, self.ectr)
+        mic_bytes = bytes(a ^ b for a, b in zip(m, ks[:4]))
+        increment(self.ectr)
+        return ctr_xor(plain, self.ek, self.ectr) + mic_bytes
+
+    def decrypt(self, data):
+        if not self.mic:
+            return ctr_xor(data, self.dk, self.dctr)
+        assert len(data) >= 5
+        ct, got = data[:-4], data[-4:]
+        start = bytes(self.dctr)
+        ks = aes_block(self.dk, start)
+        increment(self.dctr)
+        pt = ctr_xor(ct, self.dk, self.dctr)
+        m = mac(pt, self.dk, start)
+        if bytes(a ^ b for a, b in zip(m, ks[:4])) != got:
+            raise ValueError("MIC mismatch")
+        return pt
+
+
+def shared_secret(priv_int, peer):
+    """ECDH; returns (X with leading zeros stripped, own 65-byte public point)."""
+    priv = ec.derive_private_key(priv_int, ec.SECP256R1())
+    point = peer if len(peer) == 65 else b"\x04" + peer
+    pub = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), point)
+    dh = priv.exchange(ec.ECDH(), pub)
+    z = 0
+    while z < len(dh) - 1 and dh[z] == 0:
+        z += 1
+    own = priv.public_key().public_numbers()
+    own_pt = b"\x04" + own.x.to_bytes(32, "big") + own.y.to_bytes(32, "big")
+    return dh[z:], own_pt
+
+
+def derive_keys(challenge, sec_version, hi_public_key=None, shared_app_key=None, priv_int=None):
+    base = BASE_V1 if sec_version == 1 else BASE_V2
+    if sec_version == 1:
+        hikey = sha256(challenge[0:20], base)
+    else:
+        hikey = sha256(base, challenge[0:20])
+    secret = sha256(hikey, challenge[20:36])
+    own_point = None
+    if hi_public_key is not None:
+        dh, own_point = shared_secret(priv_int, hi_public_key)
+        secret = sha256(secret, dh)
+    if shared_app_key is not None:
+        secret = sha256(secret, shared_app_key[:16])
+    return dict(
+        app_session=sha256(secret, b"appsession"),
+        hi_session=sha256(secret, b"hisession "),
+        shared_app_key=sha256(secret, b"appSharedBaseKey"),
+        own_point=own_point,
+    )
+
+
+def auth_payload(encoder, conn_type, shared_index, our_point):
+    header = bytes([0, 0, 4, 0, conn_type & 0xFF, shared_index & 0xFF])
+    body = encoder.encrypt(b"APP says hi ")
+    return header + body + (our_point[1:] if our_point is not None else b"")
+
+
+# ---------------------------------------------------------------- vectors
+
+def c_arr(name, b):
+    return "static const uint8_t %s[%d] = {%s};\n" % (
+        name, len(b), ",".join("0x%02x" % x for x in b))
+
+
+def main(out_path):
+    rnd = __import__("random").Random(1234)  # deterministic
+    rb = lambda n: bytes(rnd.getrandbits(8) for _ in range(n))
+    out = ["/* generated by ref_crypto.py from Crypto.kt - do not edit */\n",
+           "#pragma once\n#include <stdint.h>\n"]
+
+    # aid key pair (stands in for the hearing aid) and our ephemeral key
+    hi_priv = rnd.getrandbits(255) | 1
+    our_priv = rnd.getrandbits(255) | 1
+    hi_pub = ec.derive_private_key(hi_priv, ec.SECP256R1()).public_key().public_numbers()
+    hi_pub64 = hi_pub.x.to_bytes(32, "big") + hi_pub.y.to_bytes(32, "big")
+    out.append(c_arr("V_HI_PUB", hi_pub64))
+    out.append(c_arr("V_OUR_PRIV", our_priv.to_bytes(32, "big")))
+
+    for sv in (1, 2):
+        for mic in (0, 1):
+            tag = "S%d_M%d" % (sv, mic)
+            ch = rb(42)
+            out.append(c_arr("V_%s_CHAL" % tag, ch))
+            # 1) boot start: ECDH
+            d1 = derive_keys(ch, sv, hi_public_key=hi_pub64, priv_int=our_priv)
+            out.append(c_arr("V_%s_BOOT_APP" % tag, d1["app_session"]))
+            out.append(c_arr("V_%s_BOOT_HI" % tag, d1["hi_session"]))
+            out.append(c_arr("V_%s_BOOT_SHARED" % tag, d1["shared_app_key"]))
+            out.append(c_arr("V_%s_OUR_PT" % tag, d1["own_point"]))
+            enc = Encoder(bool(mic))
+            enc.set_keys(d1["hi_session"], d1["app_session"])
+            pkt = auth_payload(enc, 9 if mic else 1, 0, d1["own_point"])
+            out.append(c_arr("V_%s_AUTH_BOOT" % tag, pkt))
+            # 2) session with stored key, then a few commands both ways
+            ch2 = rb(42)
+            out.append(c_arr("V_%s_CHAL2" % tag, ch2))
+            d2 = derive_keys(ch2, sv, shared_app_key=d1["shared_app_key"])
+            out.append(c_arr("V_%s_SESS_APP" % tag, d2["app_session"]))
+            out.append(c_arr("V_%s_SESS_HI" % tag, d2["hi_session"]))
+            app = Encoder(bool(mic)); app.set_keys(d2["hi_session"], d2["app_session"])
+            pkt2 = auth_payload(app, 12 if mic else 4, 7, None)
+            out.append(c_arr("V_%s_AUTH_SESS" % tag, pkt2))
+            # commands after auth (encoder state continues)
+            cmds = [bytes([0x04, 0x08]), bytes([0x03, 0x05, 0x01, 0x40]),
+                    bytes([0x01]) + rb(16), rb(37)]
+            for i, c in enumerate(cmds):
+                out.append(c_arr("V_%s_CMD%d_PT" % (tag, i), c))
+                out.append(c_arr("V_%s_CMD%d_CT" % (tag, i), app.encrypt(c)))
+            # aid side: encrypts replies with hi_session, our decoder must read them
+            aid = Encoder(bool(mic)); aid.set_keys(d2["app_session"], d2["hi_session"])
+            reps = [bytes([7]) + b"HI says hi", bytes([3, 8, 1, 2]), rb(50)]
+            for i, r in enumerate(reps):
+                out.append(c_arr("V_%s_REP%d_PT" % (tag, i), r))
+                out.append(c_arr("V_%s_REP%d_CT" % (tag, i), aid.encrypt(r)))
+
+    with open(out_path, "w") as f:
+        f.writelines(out)
+    print("wrote", out_path)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])

@@ -1,0 +1,10 @@
+menu "GN remote"
+
+    config GN_REMOTE_SIMULATE
+        bool "Simulate the hearing aids (no Bluetooth traffic)"
+        default n
+        help
+            Every gn_remote.h function only keeps a fake state and logs.
+            Use it to build and test the sliders, buttons and LEDs first.
+
+endmenu
